@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<module>
+    <name>storelocatorpro</name>
+    <displayName><![CDATA[Store Locator Pro]]></displayName>
+    <version><![CDATA[2.1.0]]></version>
+    <description><![CDATA[Advanced store locator with proximity search, filters, and multi-language support]]></description>
+    <author><![CDATA[josra]]></author>
+    <tab><![CDATA[front_office_features]]></tab>
+    <is_configurable>1</is_configurable>
+    <need_instance>0</need_instance>
+    <limited_countries></limited_countries>
+</module>

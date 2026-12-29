@@ -3,16 +3,17 @@
  * Store Locator Pro Module
  * Advanced store locator with proximity search, filters, and multi-language support
  *
- * @author Your Company
+ * @author josra
  * @copyright 2025
  * @license Academic Free License 3.0
- * @version 2.0.0
+ * @version 2.1.0
  */
 
 if (!defined('_PS_VERSION_')) {
     exit;
 }
 
+require_once dirname(__FILE__) . '/classes/StorelocatorproUpdater.php';
 require_once _PS_MODULE_DIR_ . 'storelocatorpro/classes/StoreLocatorProStore.php';
 require_once _PS_MODULE_DIR_ . 'storelocatorpro/classes/StoreLocatorHelper.php';
 
@@ -22,8 +23,8 @@ class StoreLocatorPro extends Module
     {
         $this->name = 'storelocatorpro';
         $this->tab = 'front_office_features';
-        $this->version = '2.0.0';
-        $this->author = 'Your Company';
+        $this->version = '2.1.0';
+        $this->author = 'josra';
         $this->need_instance = 0;
         $this->ps_versions_compliancy = [
             'min' => '1.7.0.0',
@@ -57,7 +58,8 @@ class StoreLocatorPro extends Module
         return parent::install() &&
             $this->registerHook('header') &&
             $this->registerHook('displayHeader') &&
-            $this->registerHook('displayNav2');
+            $this->registerHook('displayNav2') &&
+            $this->getUpdater()->registerHooks();
     }
 
     /**
@@ -65,6 +67,13 @@ class StoreLocatorPro extends Module
      */
     public function uninstall()
     {
+        // Avisar al servidor de actualizaciones (nunca impide desinstalar)
+        $this->getUpdater()->notifyUninstall();
+        Configuration::deleteByName('STORELOCATORPRO_UPD_TS');
+        Configuration::deleteByName('STORELOCATORPRO_UPD_INFO');
+        Configuration::deleteByName('STORELOCATORPRO_UPD_SU');
+        Configuration::deleteByName('STORELOCATORPRO_UPD_LT');
+
         // Include uninstall SQL
         include dirname(__FILE__) . '/sql/uninstall.php';
 
@@ -76,7 +85,8 @@ class StoreLocatorPro extends Module
      */
     public function getContent()
     {
-        $output = '';
+        $updater = $this->getUpdater();
+        $output = $updater->processRequest();
 
         // Handle form submission
         if (Tools::isSubmit('submitStoreLocatorProConfig')) {
@@ -85,10 +95,32 @@ class StoreLocatorPro extends Module
         }
 
         // Display admin panel
-        $output .= $this->displayForm();
-        $output .= $this->displayStoresList();
+        $forms = $this->displayForm() . $this->displayStoresList();
 
-        return $output;
+        // Panel de actualizaciones: arriba si hay versión nueva, abajo si no
+        $info = $updater->getInfo();
+        $panel = $updater->renderPanel();
+
+        return !empty($info['update_available'])
+            ? $output . $panel . $forms
+            : $output . $forms . $panel;
+    }
+
+    public function getUpdater()
+    {
+        return new StorelocatorproUpdater($this);
+    }
+
+    /** Aviso periódico al servidor de actualizaciones (solo en el back-office) */
+    public function hookActionAdminControllerSetMedia($params)
+    {
+        $this->getUpdater()->maybePing();
+    }
+
+    /** PS 8.1+: la versión nueva aparece en Gestor de módulos > Actualizaciones */
+    public function hookActionListModules($params)
+    {
+        return $this->getUpdater()->getNativeModuleList();
     }
 
     /**
