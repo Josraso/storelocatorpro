@@ -1,544 +1,247 @@
 /**
- * Store Locator Pro - Frontend JavaScript
- * Enhanced with geolocation, proximity search, lazy loading, and filters
+ * Store Locator Pro: página del localizador y ficha de tienda.
+ * Las tarjetas las pinta siempre el servidor; aquí solo se piden y se colocan en el mapa.
  */
+(function () {
+  'use strict';
 
-const StoreLocatorPro = {
-    map: null,
-    markers: [],
-    currentLocation: null,
-    config: window.storelocatorpro || {},
-    
-    /**
-     * Initialize the module
-     */
-    init() {
-        this.initMap();
-        this.initSearch();
-        this.initGeolocation();
-        this.initFilters();
-        this.initLazyLoading();
-        this.initMapToggle();
-        this.initPagination();
-    },
-
-    /**
-     * Initialize Leaflet map
-     */
-    initMap() {
-        const mapElement = document.getElementById('storeMap');
-        if (!mapElement) return;
-
-        // Create map
-        this.map = L.map('storeMap').setView(
-            [this.config.map_center.lat, this.config.map_center.lng],
-            this.config.map_zoom
-        );
-
-        // Add tile layer
-        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-            attribution: '� OpenStreetMap contributors',
-            maxZoom: 19
-        }).addTo(this.map);
-
-        // Load initial markers
-        this.loadStoreMarkers();
-    },
-
-    /**
-     * Load store markers on map
-     */
-    loadStoreMarkers() {
-        const stores = document.querySelectorAll('.store-card');
-        
-        stores.forEach(storeCard => {
-            const lat = parseFloat(storeCard.dataset.lat);
-            const lng = parseFloat(storeCard.dataset.lng);
-            const name = storeCard.dataset.name;
-            const address = storeCard.dataset.address;
-            const id = storeCard.dataset.id;
-
-            if (lat && lng) {
-                const marker = L.marker([lat, lng], {
-                    icon: this.createCustomIcon()
-                }).addTo(this.map);
-
-                marker.bindPopup(this.createPopupContent({
-                    id, name, address, lat, lng
-                }));
-
-                // Click to focus store card
-                marker.on('click', () => {
-                    this.focusStoreCard(id);
-                });
-
-                this.markers.push(marker);
-            }
-        });
-
-        // Fit bounds if markers exist
-        if (this.markers.length > 0) {
-            const group = L.featureGroup(this.markers);
-            this.map.fitBounds(group.getBounds().pad(0.1));
-        }
-    },
-
-    /**
-     * Create custom marker icon
-     */
-    createCustomIcon() {
-        return L.divIcon({
-            className: 'custom-marker-icon',
-            html: '<div class="custom-marker"></div>',
-            iconSize: [35, 35],
-            iconAnchor: [17, 35],
-            popupAnchor: [0, -35]
-        });
-    },
-
-    /**
-     * Create popup content
-     */
-    createPopupContent(store) {
-        return `
-            <div class="store-popup">
-                <h4>${store.name}</h4>
-                <p><strong>${store.address}</strong></p>
-                <a href="https://www.google.com/maps/dir/?api=1&destination=${store.lat},${store.lng}" 
-                   target="_blank" class="btn-directions">
-                    <i class="material-icons">directions</i>
-                    ${this.config.translations.distance || 'Get Directions'}
-                </a>
-            </div>
-        `;
-    },
-
-    /**
-     * Initialize search functionality
-     */
-    initSearch() {
-        const searchForm = document.getElementById('storeSearchForm');
-        const searchInput = document.getElementById('storeSearchInput');
-        
-        if (!searchForm) return;
-
-        searchForm.addEventListener('submit', (e) => {
-            e.preventDefault();
-            const query = searchInput.value.trim();
-            this.performSearch(query);
-        });
-
-        // Clear search
-        const clearBtn = document.getElementById('clearSearch');
-        if (clearBtn) {
-            clearBtn.addEventListener('click', (e) => {
-                e.preventDefault();
-                searchInput.value = '';
-                this.performSearch('');
-            });
-        }
-    },
-
-    /**
-     * Perform AJAX search
-     */
-    async performSearch(query, page = 1) {
-        this.showLoader();
-
-        const filters = this.getActiveFilters();
-        const params = new URLSearchParams({
-            ajax: 1,
-            action: 'search',
-            search: query,
-            page: page,
-            ...filters
-        });
-
-        try {
-            const response = await fetch(`${this.config.ajax_url}&${params}`);
-            const data = await response.json();
-
-            if (data.success) {
-                this.updateStoreList(data.stores);
-                this.updatePagination(data.page, data.total_pages);
-                this.clearMarkers();
-                this.loadStoreMarkers();
-            } else {
-                this.showError(data.error || this.config.translations.error);
-            }
-        } catch (error) {
-            console.error('Search error:', error);
-            this.showError(this.config.translations.error);
-        } finally {
-            this.hideLoader();
-        }
-    },
-
-    /**
-     * Initialize geolocation
-     */
-    initGeolocation() {
-        const geoBtn = document.getElementById('geolocateBtn');
-        if (!geoBtn || !this.config.enable_geolocation) return;
-
-        geoBtn.addEventListener('click', () => {
-            this.getUserLocation();
-        });
-    },
-
-    /**
-     * Get user location and perform proximity search
-     */
-    getUserLocation() {
-        if (!navigator.geolocation) {
-            alert(this.config.translations.no_geolocation);
-            return;
-        }
-
-        this.showLoader();
-
-        navigator.geolocation.getCurrentPosition(
-            (position) => {
-                this.currentLocation = {
-                    lat: position.coords.latitude,
-                    lng: position.coords.longitude
-                };
-
-                // Add user marker
-                if (this.userMarker) {
-                    this.map.removeLayer(this.userMarker);
-                }
-
-                this.userMarker = L.marker([this.currentLocation.lat, this.currentLocation.lng], {
-                    icon: L.divIcon({
-                        className: 'user-marker',
-                        html: '<div class="user-location-marker"></div>',
-                        iconSize: [20, 20]
-                    })
-                }).addTo(this.map);
-
-                // Perform proximity search
-                this.proximitySearch();
-            },
-            (error) => {
-                console.error('Geolocation error:', error);
-                alert(this.config.translations.no_geolocation);
-                this.hideLoader();
-            }
-        );
-    },
-
-    /**
-     * Proximity search based on user location
-     */
-    async proximitySearch(radius = 25) {
-        if (!this.currentLocation) return;
-
-        const params = new URLSearchParams({
-            ajax: 1,
-            action: 'proximity',
-            lat: this.currentLocation.lat,
-            lng: this.currentLocation.lng,
-            radius: radius
-        });
-
-        try {
-            const response = await fetch(`${this.config.ajax_url}&${params}`);
-            const data = await response.json();
-
-            if (data.success) {
-                this.updateStoreList(data.stores, true);
-                this.clearMarkers();
-                this.loadStoreMarkers();
-                
-                // Center map on user
-                this.map.setView([this.currentLocation.lat, this.currentLocation.lng], 10);
-            } else {
-                this.showError(data.error);
-            }
-        } catch (error) {
-            console.error('Proximity search error:', error);
-            this.showError(this.config.translations.error);
-        } finally {
-            this.hideLoader();
-        }
-    },
-
-    /**
-     * Initialize filters
-     */
-    initFilters() {
-        const filterCheckboxes = document.querySelectorAll('.filter-checkbox');
-        
-        filterCheckboxes.forEach(checkbox => {
-            checkbox.addEventListener('change', () => {
-                const searchInput = document.getElementById('storeSearchInput');
-                const query = searchInput ? searchInput.value : '';
-                this.performSearch(query);
-            });
-        });
-    },
-
-    /**
-     * Get active filters
-     */
-    getActiveFilters() {
-        const filters = {};
-        const checkboxes = document.querySelectorAll('.filter-checkbox:checked');
-        
-        if (checkboxes.length > 0) {
-            filters.features = Array.from(checkboxes).map(cb => cb.value);
-        }
-
-        return filters;
-    },
-
-    /**
-     * Initialize lazy loading for images
-     */
-    initLazyLoading() {
-        if ('IntersectionObserver' in window) {
-            const imageObserver = new IntersectionObserver((entries, observer) => {
-                entries.forEach(entry => {
-                    if (entry.isIntersecting) {
-                        const img = entry.target;
-                        img.src = img.dataset.src;
-                        img.classList.remove('lazy');
-                        observer.unobserve(img);
-                    }
-                });
-            });
-
-            document.querySelectorAll('img.lazy').forEach(img => {
-                imageObserver.observe(img);
-            });
-        }
-    },
-
-    /**
-     * Initialize map toggle
-     */
-    initMapToggle() {
-        const toggleBtn = document.getElementById('mapToggleBtn');
-        const mapWrap = document.getElementById('mapWrap');
-        
-        if (!toggleBtn || !mapWrap) return;
-
-        toggleBtn.addEventListener('click', () => {
-            mapWrap.classList.toggle('hidden');
-            toggleBtn.classList.toggle('active');
-            
-            if (!mapWrap.classList.contains('hidden')) {
-                setTimeout(() => {
-                    this.map.invalidateSize();
-                }, 300);
-            }
-        });
-    },
-
-    /**
-     * Initialize pagination
-     */
-    initPagination() {
-        document.addEventListener('click', (e) => {
-            if (e.target.classList.contains('page-link')) {
-                e.preventDefault();
-                const page = parseInt(e.target.dataset.page);
-                const searchInput = document.getElementById('storeSearchInput');
-                const query = searchInput ? searchInput.value : '';
-                this.performSearch(query, page);
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-            }
-        });
-    },
-
-    /**
-     * Update store list HTML
-     */
-    updateStoreList(stores, showDistance = false) {
-        const container = document.getElementById('storesGrid');
-        if (!container) return;
-
-        if (stores.length === 0) {
-            container.innerHTML = this.getNoResultsHTML();
-            return;
-        }
-
-        container.innerHTML = stores.map(store => 
-            this.createStoreCardHTML(store, showDistance)
-        ).join('');
-
-        this.initLazyLoading();
-    },
-
-    /**
-     * Create store card HTML
-     */
-    createStoreCardHTML(store, showDistance = false) {
-        const imgSrc = store.image_url || `${this.config.module_dir}views/img/stores/${store.id_store}.jpg`;
-        const distance = showDistance && store.distance ? 
-            `<span class="distance-badge">${Math.round(store.distance)} km</span>` : '';
-
-        return `
-            <div class="store-card" data-id="${store.id_store}" 
-                 data-lat="${store.latitude}" data-lng="${store.longitude}"
-                 data-name="${store.name}" data-address="${store.address}">
-                <div class="store-img">
-                    <img src="${imgSrc}" alt="${store.name}" 
-                         onerror="this.src='${this.config.module_dir}views/img/default-store.jpg'">
-                    ${distance}
-                </div>
-                <div class="store-body">
-                    <div class="store-header">
-                        <h3>${store.name}</h3>
-                        <a href="https://maps.google.com/?q=${store.latitude},${store.longitude}" 
-                           target="_blank" class="gmaps-link">
-                            <i class="material-icons">place</i>
-                        </a>
-                    </div>
-                    <div class="store-info">
-                        <div class="info-item">
-                            <i class="material-icons">location_on</i>
-                            <div>
-                                <strong>${store.address}</strong>
-                                ${store.city}, ${store.postcode}
-                            </div>
-                        </div>
-                        ${store.phone ? `
-                        <div class="info-item">
-                            <i class="material-icons">phone</i>
-                            <a href="tel:${store.phone}">${store.phone}</a>
-                        </div>
-                        ` : ''}
-                    </div>
-                    <div class="store-actions">
-                        <button class="btn-map" onclick="StoreLocatorPro.focusMapMarker(${store.id_store})">
-                            <i class="material-icons">map</i>
-                            Ver en mapa
-                        </button>
-                        <a href="https://www.google.com/maps/dir/?api=1&destination=${store.latitude},${store.longitude}" 
-                           target="_blank" class="btn-directions">
-                            <i class="material-icons">directions</i>
-                            C�mo llegar
-                        </a>
-                    </div>
-                </div>
-            </div>
-        `;
-    },
-
-    /**
-     * No results HTML
-     */
-    getNoResultsHTML() {
-        return `
-            <div class="no-stores">
-                <i class="material-icons">store</i>
-                <h3>No se encontraron tiendas</h3>
-                <p>Intenta con otra b�squeda o ubicaci�n</p>
-                <button class="btn-primary" onclick="location.reload()">
-                    Ver todas las tiendas
-                </button>
-            </div>
-        `;
-    },
-
-    /**
-     * Update pagination
-     */
-    updatePagination(currentPage, totalPages) {
-        const container = document.getElementById('pagination');
-        if (!container || totalPages <= 1) {
-            if (container) container.innerHTML = '';
-            return;
-        }
-
-        let html = '<div class="pagination-wrap">';
-        
-        for (let i = 1; i <= totalPages; i++) {
-            const active = i === currentPage ? 'active' : '';
-            html += `<a href="#" class="page-link ${active}" data-page="${i}">${i}</a>`;
-        }
-        
-        html += '</div>';
-        container.innerHTML = html;
-    },
-
-    /**
-     * Focus store card
-     */
-    focusStoreCard(id) {
-        const card = document.querySelector(`.store-card[data-id="${id}"]`);
-        if (card) {
-            card.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            card.classList.add('highlight');
-            setTimeout(() => card.classList.remove('highlight'), 2000);
-        }
-    },
-
-    /**
-     * Focus map marker
-     */
-    focusMapMarker(id) {
-        const card = document.querySelector(`.store-card[data-id="${id}"]`);
-        if (!card) return;
-
-        const lat = parseFloat(card.dataset.lat);
-        const lng = parseFloat(card.dataset.lng);
-
-        if (lat && lng) {
-            this.map.setView([lat, lng], 15);
-            
-            // Open popup
-            this.markers.forEach(marker => {
-                const markerPos = marker.getLatLng();
-                if (markerPos.lat === lat && markerPos.lng === lng) {
-                    marker.openPopup();
-                }
-            });
-
-            // Scroll to map
-            document.getElementById('storeMap')?.scrollIntoView({ 
-                behavior: 'smooth' 
-            });
-        }
-    },
-
-    /**
-     * Clear all markers
-     */
-    clearMarkers() {
-        this.markers.forEach(marker => this.map.removeLayer(marker));
-        this.markers = [];
-    },
-
-    /**
-     * Show loader
-     */
-    showLoader() {
-        const loader = document.getElementById('storeLoader');
-        if (loader) loader.classList.remove('hidden');
-    },
-
-    /**
-     * Hide loader
-     */
-    hideLoader() {
-        const loader = document.getElementById('storeLoader');
-        if (loader) loader.classList.add('hidden');
-    },
-
-    /**
-     * Show error message
-     */
-    showError(message) {
-        alert(message);
+  function start() {
+    var root = document.getElementById('slp');
+    var config = window.slpConfig;
+    if (!root || !config) {
+      return;
     }
-};
 
-// Initialize on DOM ready
-if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => StoreLocatorPro.init());
-} else {
-    StoreLocatorPro.init();
-}
+    var texts = config.texts;
+    var form = document.getElementById('slp-form');
+    var results = document.getElementById('slp-results');
+    var message = document.getElementById('slp-message');
+    var mapBox = document.getElementById('slp-map');
+    var near = document.getElementById('slp-near');
+    var geoButton = document.getElementById('slp-geo');
+    var radius = document.getElementById('slp-radius');
+    var map = null;
+    var layer = null;
+    var markers = {};
+    var here = null;
+    var request = 0;
+
+    function showMessage(text) {
+      if (message) {
+        message.textContent = text || '';
+        message.hidden = !text;
+      }
+    }
+
+    /* --- Mapa --- */
+
+    function icon() {
+      return L.divIcon({
+        className: 'slp-marker',
+        html: '<svg width="32" height="42" viewBox="0 0 32 42" aria-hidden="true"><path d="M16 1C7.7 1 1 7.7 1 16c0 11 15 25 15 25s15-14 15-25C31 7.7 24.3 1 16 1z" fill="currentColor" stroke="#fff" stroke-width="2"/><circle cx="16" cy="16" r="5.5" fill="#fff"/></svg>',
+        iconSize: [32, 42],
+        iconAnchor: [16, 41],
+        popupAnchor: [0, -38]
+      });
+    }
+
+    function popup(store) {
+      // Con nodos de texto: el nombre de una tienda nunca se interpreta como HTML
+      var box = document.createElement('div');
+      var title = document.createElement('strong');
+      title.textContent = store.name;
+      box.appendChild(title);
+      var address = document.createElement('p');
+      address.textContent = store.address;
+      box.appendChild(address);
+      if (store.url) {
+        var details = document.createElement('a');
+        details.href = store.url;
+        details.textContent = texts.details;
+        box.appendChild(details);
+        box.appendChild(document.createTextNode(' · '));
+      }
+      var directions = document.createElement('a');
+      directions.href = 'https://www.google.com/maps/dir/?api=1&destination=' + store.lat + ',' + store.lng;
+      directions.target = '_blank';
+      directions.rel = 'noopener';
+      directions.textContent = texts.directions;
+      box.appendChild(directions);
+      return box;
+    }
+
+    function paintMarkers(stores) {
+      if (!map) {
+        return;
+      }
+      layer.clearLayers();
+      markers = {};
+      var points = [];
+      stores.forEach(function (store) {
+        var point = [store.lat, store.lng];
+        markers[store.id] = L.marker(point, { icon: icon(), title: store.name, alt: store.name })
+          .bindPopup(popup(store))
+          .addTo(layer);
+        points.push(point);
+      });
+      if (here) {
+        var me = [here.lat, here.lng];
+        L.circleMarker(me, { radius: 8, color: '#fff', weight: 3, fillColor: '#1a73e8', fillOpacity: 1 })
+          .bindTooltip(texts.you)
+          .addTo(layer);
+        points.push(me);
+      }
+      if (points.length) {
+        map.fitBounds(points, { padding: [40, 40], maxZoom: 15 });
+      } else {
+        map.setView([config.lat, config.lng], config.zoom);
+      }
+    }
+
+    function startMap() {
+      // Si el mapa no carga, el buscador y el listado siguen funcionando
+      if (!mapBox || typeof L === 'undefined') {
+        if (mapBox) {
+          mapBox.hidden = true;
+        }
+        return;
+      }
+      map = L.map(mapBox, { scrollWheelZoom: false }).setView([config.lat, config.lng], config.zoom);
+      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 19,
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" rel="noopener" target="_blank">OpenStreetMap</a>'
+      }).addTo(map);
+      layer = L.layerGroup().addTo(map);
+      var data = document.getElementById('slp-markers');
+      paintMarkers(data ? JSON.parse(data.textContent) : []);
+    }
+
+    /* --- Búsqueda --- */
+
+    function params(page) {
+      var list = [];
+      Array.prototype.forEach.call(form.elements, function (field) {
+        if (!field.name || ((field.type === 'checkbox' || field.type === 'radio') && !field.checked)) {
+          return;
+        }
+        if (field.type !== 'submit' && field.type !== 'button' && field.value !== '') {
+          list.push([field.name, field.value]);
+        }
+      });
+      if (here) {
+        list.push(['lat', here.lat], ['lng', here.lng], ['radius', radius.value]);
+      }
+      if (page > 1) {
+        list.push(['page', page]);
+      }
+      return list.map(function (pair) {
+        return encodeURIComponent(pair[0]) + '=' + encodeURIComponent(pair[1]);
+      }).join('&');
+    }
+
+    function load(page) {
+      var current = ++request;
+      var base = form.getAttribute('action').split('?')[0];
+      showMessage('');
+      results.classList.add('slp-loading');
+      results.setAttribute('aria-busy', 'true');
+
+      function finish() {
+        results.classList.remove('slp-loading');
+        results.removeAttribute('aria-busy');
+      }
+
+      return fetch(base + '?' + params(page) + '&slp_ajax=1', { credentials: 'same-origin' })
+        .then(function (response) {
+          return response.json();
+        })
+        .then(function (data) {
+          if (current !== request) {
+            return; // ya hay una búsqueda más nueva
+          }
+          if (!data.ok) {
+            throw new Error('slp');
+          }
+          results.innerHTML = data.html;
+          paintMarkers(data.markers);
+          finish();
+        })
+        .catch(function () {
+          if (current === request) {
+            showMessage(texts.error);
+            finish();
+          }
+        });
+    }
+
+    function setHere(point) {
+      here = point;
+      geoButton.setAttribute('aria-pressed', point ? 'true' : 'false');
+    }
+
+    function locate() {
+      if (here) {
+        setHere(null);
+        load(1);
+        return;
+      }
+      showMessage('');
+      geoButton.disabled = true;
+      navigator.geolocation.getCurrentPosition(function (position) {
+        geoButton.disabled = false;
+        // Buscar cerca de mí es una búsqueda nueva: el texto anterior la dejaría a medias
+        document.getElementById('slp-search').value = '';
+        setHere({ lat: position.coords.latitude.toFixed(6), lng: position.coords.longitude.toFixed(6) });
+        load(1);
+      }, function (error) {
+        geoButton.disabled = false;
+        showMessage(error.code === 1 ? texts.geo_denied : texts.geo_failed);
+      }, { timeout: 15000, maximumAge: 300000 });
+    }
+
+    startMap();
+
+    if (!form || !results || !window.fetch) {
+      return;
+    }
+
+    form.addEventListener('submit', function (event) {
+      event.preventDefault();
+      if (here && document.getElementById('slp-search').value.trim() !== '') {
+        setHere(null);
+      }
+      load(1);
+    });
+    form.addEventListener('change', function (event) {
+      if (event.target.type === 'checkbox' || (event.target === radius && here)) {
+        load(1);
+      }
+    });
+    if (near && navigator.geolocation) {
+      near.hidden = false;
+      geoButton.addEventListener('click', locate);
+    }
+    results.addEventListener('click', function (event) {
+      var show = event.target.closest('[data-slp-show]');
+      var page = event.target.closest('[data-slp-page]');
+      if (show && map && markers[show.getAttribute('data-slp-show')]) {
+        var marker = markers[show.getAttribute('data-slp-show')];
+        map.setView(marker.getLatLng(), 16);
+        marker.openPopup();
+        mapBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+      if (page) {
+        event.preventDefault();
+        load(parseInt(page.getAttribute('data-slp-page'), 10)).then(function () {
+          results.scrollIntoView({ behavior: 'smooth' });
+        });
+      }
+    });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', start);
+  } else {
+    start();
+  }
+})();
